@@ -1300,3 +1300,456 @@
     font-size: 9px;
   }
 }
+
+/* v1.0.19 visual theme: reference-style purple UI with Apple typography and motion */
+.vtp-root {
+  --vtp-bg: #fbfbff;
+  --vtp-panel: rgba(255, 255, 255, 0.92);
+  --vtp-border: rgba(107, 114, 128, 0.13);
+  --vtp-text: #111827;
+  --vtp-muted: #7b8497;
+  --vtp-blue: #7657f4;
+  --vtp-blue-soft: rgba(118, 87, 244, 0.12);
+  --vtp-green: #35b779;
+  --vtp-orange: #ff8a3d;
+  --vtp-red: #ef476f;
+  --vtp-shadow: 0 18px 46px rgba(35, 45, 80, 0.07);
+  --vtp-soft-shadow: 0 10px 28px rgba(35, 45, 80, 0.055);
+  --vtp-purple-gradient: linear-gradient(135deg, #835cff 0%, #7048e8 100%);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  background:
+    radial-gradient(circle at 14% 6%, rgba(118, 87, 244, 0.055), transparent 28%),
+    radial-gradient(circle at 82% 34%, rgba(118, 87, 244, 0.035), transparent 26%),
+    var(--vtp-bg);
+}
+
+.vtp-root *,
+.vtp-root *::before,
+.vtp-root *::after {
+  transition: all 0.3s cubic-bezier(0.25, 1, 0.5, 1);
+}
+
+.vtp-shell {
+  padding: clamp(26px, 3vw, 42px);
+}
+
+.vtp-header {
+  margin-bottom: 22px;
+}
+
+.vtp-kicker {
+  color: var(--vtp-blue);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-transform: none;
+}
+
+.vtp-header h1,
+.vtp-cal-title h1 {
+  color: var(--vtp-text);
+  font-size: clamp(30px, 3vw, 38px);
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: 0;
+}
+
+.vtp-panel h2,
+.vtp-toolbar h2,
+.vtp-week-head h2,
+.vtp-cal-today h2 {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--vtp-text);
+}
+
+.vtp-root button,
+.vtp-quick input,
+.vtp-quick select,
+.vtp-modal input,
+.vtp-modal select,
+.vtp-modal textarea {
+  border-color: var(--vtp-border);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.86);
+  color: var(--vtp-text);
+  font-weight: 400;
+  box-shadow: 0 6px 18px rgba(35, 45, 80, 0.035);
+}
+
+.vtp-root button:hover {
+  transform: translateY(-1px);
+  border-color: rgba(118, 87, 244, 0.28);
+  box-shadow: 0 12px 28px rgba(35, 45, 80, 0.075);
+}
+
+.vtp-root button:active {
+  transform: translateY(0) scale(0.985);
+}
+
+.vtp-primary {
+  border-color: transparent !important;
+  border-radius: 12px !important;
+  background: var(--vtp-purple-gradient) !important;
+  color: #fff !important;
+  font-weight: 600;
+  box-shadow: 0 14px 30px rgba(118, 87, 244, 0.28) !important;
+}
+
+.vtp-actions .vtp-primary::before {
+  content: "+";
+  margin-right: 7px;
+  font-size: 18px;
+  line-height: 0;
+}
+
+.vtp-panel,
+.vtp-board-wrap,
+.vtp-week,
+.vtp-cal-today,
+.vtp-cal-main {
+  border-color: var(--vtp-border);
+  border-radius: 18px;
+  background: var(--vtp-panel);
+  box-shadow: var(--vtp-shadow);
+}
+
+.vtp-panel {
+  padding: 22px;
+}
+
+.vtp-layout,
+.vtp-cal-layout {
+  gap: 22px;
+}
+
+.vtp-sidebar {
+  gap: 20px;
+}
+
+.vtp-quick {
+  gap: 15px;
+}
+
+.vtp-quick input {
+  min-height: 46px;
+  padding: 12px 15px;
+  font-size: 14px;
+}
+
+.vtp-wide {
+  min-height: 42px !important;
+}
+
+.vtp-stat {
+  border-color: rgba(118, 87, 244, 0.08);
+  border-radius: 14px;
+  background: rgba(248, 247, 255, 0.86);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.8);
+}
+
+.vtp-stat b {
+  color: var(--vtp-text);
+  font-weight: 700;
+}
+
+.vtp-toolbar,
+.vtp-week-head {
+  padding: 22px 24px;
+  border-bottom-color: rgba(107, 114, 128, 0.11);
+}
+
+.vtp-board {
+  gap: 14px;
+  padding: 16px;
+}
+
+.vtp-column {
+  border-color: var(--vtp-border);
+  border-radius: 16px;
+  background: rgba(253, 253, 255, 0.76);
+}
+
+.vtp-column-head {
+  padding: 15px 16px;
+  border-bottom-color: rgba(107, 114, 128, 0.11);
+}
+
+.vtp-column-head h3 {
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.vtp-column-head span {
+  min-width: 28px;
+  background: rgba(118, 87, 244, 0.15);
+  color: var(--vtp-blue);
+}
+
+.vtp-card-list {
+  gap: 14px;
+  padding: 14px;
+}
+
+.vtp-empty {
+  align-self: center;
+  margin: 30px auto;
+  color: #a0a7b8;
+}
+
+.vtp-task-card,
+.vtp-cal-task-row {
+  border-color: var(--vtp-border);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.94);
+  box-shadow: var(--vtp-soft-shadow);
+}
+
+.vtp-task-card {
+  padding: 15px;
+}
+
+.vtp-task-card:hover,
+.vtp-cal-task-row:hover {
+  transform: translateY(-2px);
+  border-color: rgba(118, 87, 244, 0.24);
+}
+
+.vtp-card-title {
+  color: var(--vtp-text) !important;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.vtp-done {
+  border: 1px solid rgba(107, 114, 128, 0.20) !important;
+  border-radius: 999px !important;
+  background: #fff !important;
+  box-shadow: 0 6px 16px rgba(35, 45, 80, 0.07) !important;
+}
+
+.vtp-meta span,
+.vtp-chip {
+  border-radius: 9px;
+  background: rgba(245, 246, 252, 0.92);
+  color: #667085;
+  font-weight: 400;
+}
+
+.vtp-calendar-section {
+  margin-top: 38px;
+}
+
+.vtp-cal-header {
+  margin-bottom: 22px;
+}
+
+.vtp-cal-date-rail,
+.vtp-date-slider {
+  border-color: var(--vtp-border);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: var(--vtp-soft-shadow);
+}
+
+.vtp-cal-date-rail::after {
+  border: 0;
+  border-radius: 12px;
+  background: var(--vtp-purple-gradient);
+  box-shadow: 0 10px 24px rgba(118, 87, 244, 0.28);
+}
+
+.vtp-cal-date-item.is-selected,
+.vtp-date-pill.is-selected {
+  background: var(--vtp-purple-gradient) !important;
+  color: #fff !important;
+}
+
+.vtp-cal-today {
+  padding: 20px;
+}
+
+.vtp-cal-task-row {
+  position: relative;
+  padding: 15px 15px 15px 18px;
+}
+
+.vtp-cal-task-row::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 12px;
+  bottom: 12px;
+  width: 4px;
+  border-radius: 999px;
+  background: var(--vtp-purple-gradient);
+}
+
+.vtp-cal-main {
+  border: 0;
+  overflow: hidden;
+  box-shadow: 0 18px 54px rgba(35, 45, 80, 0.065);
+}
+
+.vtp-cal-grid {
+  border-radius: 18px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.vtp-cal-corner,
+.vtp-cal-day-head {
+  background: rgba(255, 255, 255, 0.94);
+  border-bottom-color: rgba(107, 114, 128, 0.12);
+}
+
+.vtp-cal-day-head {
+  padding: 10px 12px;
+}
+
+.vtp-cal-day-head span,
+.vtp-cal-axis span {
+  color: var(--vtp-muted);
+}
+
+.vtp-cal-day-head b {
+  color: var(--vtp-text);
+  font-size: 22px;
+  font-weight: 600;
+}
+
+.vtp-cal-day-head.is-selected {
+  color: var(--vtp-blue);
+  background: linear-gradient(180deg, rgba(118, 87, 244, 0.13), rgba(118, 87, 244, 0.04));
+}
+
+.vtp-cal-day-head.is-selected b {
+  color: var(--vtp-blue);
+}
+
+.vtp-cal-axis {
+  background: rgba(255, 255, 255, 0.94);
+  border-right-color: rgba(107, 114, 128, 0.12);
+}
+
+.vtp-cal-column {
+  background: rgba(255, 255, 255, 0.34);
+  border-right-color: rgba(107, 114, 128, 0.11);
+}
+
+.vtp-cal-line,
+.vtp-time-line {
+  background: rgba(107, 114, 128, 0.12);
+}
+
+.vtp-cal-event,
+.vtp-time-selection {
+  border-color: rgba(118, 87, 244, 0.50);
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(118, 87, 244, 0.13), rgba(118, 87, 244, 0.055));
+  box-shadow: 0 10px 28px rgba(118, 87, 244, 0.12);
+  color: #2f2b4a;
+}
+
+.vtp-cal-event.priority-high,
+.vtp-cal-event.priority-medium,
+.vtp-cal-event.priority-low {
+  border-color: rgba(118, 87, 244, 0.50);
+  background: linear-gradient(135deg, rgba(118, 87, 244, 0.13), rgba(118, 87, 244, 0.055));
+}
+
+.vtp-cal-event b {
+  color: #2f2b4a;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.vtp-time-grid {
+  border-color: var(--vtp-border);
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(250, 249, 255, 0.90), rgba(255, 255, 255, 0.90));
+}
+
+.vtp-time-readout,
+.vtp-date-readout {
+  border-color: var(--vtp-border);
+  border-radius: 12px;
+  background: rgba(248, 247, 255, 0.86);
+  color: var(--vtp-blue);
+}
+
+.vtp-modal {
+  --vtp-bg: #fbfbff;
+  --vtp-blue: #7657f4;
+  --vtp-blue-soft: rgba(118, 87, 244, 0.12);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+@media (max-width: 720px) {
+  .vtp-shell {
+    padding: 22px;
+  }
+
+  .vtp-header h1,
+  .vtp-cal-title h1 {
+    font-size: 28px;
+  }
+}
+
+/* v1.0.20 responsive polish: keep content visible by scaling the whole planner. */
+.vtp-root {
+  container-type: inline-size;
+}
+
+.vtp-cal-date-rail {
+  isolation: isolate;
+}
+
+.vtp-cal-date-rail::after {
+  z-index: 0;
+}
+
+.vtp-cal-date-strip {
+  position: relative;
+  z-index: 1;
+}
+
+.vtp-cal-date-item {
+  position: relative;
+  z-index: 1;
+}
+
+.vtp-cal-date-item.is-selected span,
+.vtp-cal-date-item.is-selected b {
+  color: #fff;
+  text-shadow: 0 1px 6px rgba(40, 24, 120, 0.18);
+}
+
+@container (max-width: 980px) {
+  .vtp-shell {
+    width: 116.28%;
+    max-width: none;
+    zoom: 0.86;
+  }
+}
+
+@container (max-width: 820px) {
+  .vtp-shell {
+    width: 138.89%;
+    zoom: 0.72;
+  }
+}
+
+@container (max-width: 700px) {
+  .vtp-shell {
+    width: 161.29%;
+    zoom: 0.62;
+  }
+}
+
+@container (max-width: 600px) {
+  .vtp-shell {
+    width: 185.19%;
+    zoom: 0.54;
+  }
+}

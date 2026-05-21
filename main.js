@@ -394,7 +394,7 @@ class PlannerView extends ItemView {
   renderHeader(parent) {
     const header = parent.createDiv({ cls: "vtp-header" });
     const left = header.createDiv();
-    left.createEl("div", { cls: "vtp-kicker", text: "Visual Task Planner · v1.0.18 adaptive axis" });
+    left.createEl("div", { cls: "vtp-kicker", text: "Visual Task Planner" });
     left.createEl("h1", { text: "任务规划中心" });
 
     const actions = header.createDiv({ cls: "vtp-actions" });
@@ -669,7 +669,7 @@ class PlannerView extends ItemView {
         .filter((task) => task.status === status.id)
         .sort((a, b) => priorityWeight(a.priority) - priorityWeight(b.priority));
       if (!tasks.length) {
-        list.createDiv({ cls: "vtp-empty", text: "Add note" });
+        list.createDiv({ cls: "vtp-empty", text: "暂无任务" });
       }
       tasks.forEach((task) => this.renderTaskCard(list, task));
     });
