@@ -1,0 +1,10 @@
+{
+  "id": "visual-task-planner",
+  "name": "Visual Task Planner",
+  "version": "1.0.18",
+  "minAppVersion": "1.5.0",
+  "description": "A visual task board and time planning dashboard for Obsidian.",
+  "author": "Codex",
+  "authorUrl": "",
+  "isDesktopOnly": false
+}
