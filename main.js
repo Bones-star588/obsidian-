@@ -5,6 +5,7 @@ const {
   Notice,
   Plugin,
   PluginSettingTab,
+  requestUrl,
   Setting,
 } = require("obsidian");
 
@@ -53,8 +54,11 @@ const DEFAULT_DATA = {
     weekStartsOn: 1,
     dayStart: "00:00",
     dayEnd: "24:00",
-    slotMinutes: 30,
+    slotMinutes: 15,
+    barkEnabled: false,
+    barkKey: "",
   },
+  notificationLog: {},
 };
 
 const STATUSES = [
@@ -69,6 +73,8 @@ const PRIORITIES = {
   medium: { label: "中", icon: "📌" },
   low: { label: "低", icon: "🌱" },
 };
+
+const DEFAULT_ESTIMATE_MINUTES = 30;
 
 function todayKey() {
   return new Date().toISOString().slice(0, 10);
@@ -161,6 +167,34 @@ function rangeDurationText(range) {
   return `${hours}h ${rest}m`;
 }
 
+function normalizeEstimateMinutes(value) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric <= 0) return DEFAULT_ESTIMATE_MINUTES;
+  return clamp(Math.round(numeric / 5) * 5, 5, 12 * 60);
+}
+
+function formatMinutesText(minutes) {
+  const mins = Math.max(0, Math.round(Number(minutes) || 0));
+  const hours = Math.floor(mins / 60);
+  const rest = mins % 60;
+  if (!hours) return `${rest}m`;
+  if (!rest) return `${hours}h`;
+  return `${hours}h ${rest}m`;
+}
+
+function durationMinutesText(minutes) {
+  return formatMinutesText(normalizeEstimateMinutes(minutes));
+}
+
+function scheduledMinutes(task) {
+  return normalizeSchedules(task).reduce((sum, range) => {
+    const start = minutesOf(range.start);
+    const end = minutesOf(range.end);
+    if (start === null || end === null || end <= start) return sum;
+    return sum + end - start;
+  }, 0);
+}
+
 function normalizeSchedules(task) {
   if (Array.isArray(task.schedules)) {
     return task.schedules
@@ -223,6 +257,18 @@ function compactDate(dateKey) {
   return `${date.getMonth() + 1}/${date.getDate()}`;
 }
 
+function dateTimeFromSchedule(range) {
+  const date = parseDate(range.date);
+  const start = minutesOf(range.start);
+  if (start === null) return null;
+  date.setHours(0, start, 0, 0);
+  return date;
+}
+
+function cleanBarkKey(value) {
+  return String(value || "").trim().replace(/^https:\/\/api\.day\.app\//, "").replace(/^\/+|\/+$/g, "");
+}
+
 function setCleanDragImage(event, sourceEl) {
   const rect = sourceEl.getBoundingClientRect();
   const card = sourceEl.cloneNode(true);
@@ -245,13 +291,37 @@ function setInvisibleDragImage(event) {
   event.dataTransfer.setDragImage(ghost, 0, 0);
 }
 
+function renderEstimateSlider(parent, draft) {
+  draft.estimateMinutes = normalizeEstimateMinutes(draft.estimateMinutes);
+  const wrap = parent.createDiv({ cls: "vtp-estimate-field" });
+  const top = wrap.createDiv({ cls: "vtp-estimate-top" });
+  top.createEl("label", { text: "预估时间" });
+  const value = top.createEl("span", { text: durationMinutesText(draft.estimateMinutes) });
+  const slider = wrap.createEl("input", {
+    type: "range",
+    attr: {
+      min: "5",
+      max: "720",
+      step: "5",
+      value: String(draft.estimateMinutes),
+    },
+  });
+  slider.addEventListener("input", () => {
+    draft.estimateMinutes = normalizeEstimateMinutes(slider.value);
+    value.setText(durationMinutesText(draft.estimateMinutes));
+  });
+  return wrap;
+}
+
 class VisualTaskPlannerPlugin extends Plugin {
   async onload() {
     this.data = Object.assign({}, DEFAULT_DATA, await this.loadData());
     this.data.tasks = this.data.tasks || [];
     this.data.settings = Object.assign({}, DEFAULT_DATA.settings, this.data.settings || {});
+    this.data.notificationLog = this.data.notificationLog || {};
     this.data.settings.dayStart = "08:00";
     this.data.settings.dayEnd = "28:00";
+    this.data.settings.slotMinutes = 15;
 
     this.registerView(VIEW_TYPE, (leaf) => new PlannerView(leaf, this));
 
@@ -272,6 +342,7 @@ class VisualTaskPlannerPlugin extends Plugin {
     });
 
     this.addSettingTab(new PlannerSettingTab(this.app, this));
+    this.startBarkReminderLoop();
   }
 
   onunload() {
@@ -293,6 +364,7 @@ class VisualTaskPlannerPlugin extends Plugin {
   }
 
   async upsertTask(task) {
+    task.estimateMinutes = normalizeEstimateMinutes(task.estimateMinutes);
     const existing = this.data.tasks.findIndex((item) => item.id === task.id);
     if (existing >= 0) {
       this.data.tasks[existing] = task;
@@ -312,6 +384,9 @@ class VisualTaskPlannerPlugin extends Plugin {
   async updateTask(taskId, patch) {
     const task = this.data.tasks.find((item) => item.id === taskId);
     if (!task) return;
+    if (Object.prototype.hasOwnProperty.call(patch, "estimateMinutes")) {
+      patch.estimateMinutes = normalizeEstimateMinutes(patch.estimateMinutes);
+    }
     Object.assign(task, patch);
     if (patch.status === "done") task.done = true;
     if (patch.status && patch.status !== "done") task.done = false;
@@ -324,6 +399,73 @@ class VisualTaskPlannerPlugin extends Plugin {
       if (leaf.view && leaf.view.render) leaf.view.render();
     });
   }
+
+  startBarkReminderLoop() {
+    this.checkBarkReminders();
+    this.registerInterval(window.setInterval(() => this.checkBarkReminders(), 60 * 1000));
+  }
+
+  async checkBarkReminders() {
+    const settings = this.data.settings || {};
+    const barkKey = cleanBarkKey(settings.barkKey);
+    if (!settings.barkEnabled || !barkKey) return;
+    const now = new Date();
+    const sent = this.data.notificationLog || {};
+    let changed = false;
+    for (const task of this.data.tasks || []) {
+      if (!task || task.status === "done" || task.done) continue;
+      const schedules = normalizeSchedules(task).filter((range) => range.date && range.start);
+      for (let index = 0; index < schedules.length; index += 1) {
+        const range = schedules[index];
+        const startAt = dateTimeFromSchedule(range);
+        if (!startAt) continue;
+        const diffMinutes = (startAt.getTime() - now.getTime()) / 60000;
+        for (const minutesBefore of [15, 5]) {
+          if (diffMinutes > minutesBefore || diffMinutes <= minutesBefore - 1) continue;
+          const key = `${task.id}:${range.date}:${range.start}:${index}:${minutesBefore}`;
+          if (sent[key]) continue;
+          sent[key] = Date.now();
+          changed = true;
+          await this.sendBarkReminder(barkKey, task, range, minutesBefore);
+        }
+      }
+    }
+    if (changed) {
+      this.data.notificationLog = Object.fromEntries(
+        Object.entries(sent)
+          .filter(([, timestamp]) => Date.now() - Number(timestamp) < 14 * 24 * 60 * 60 * 1000)
+          .slice(-500)
+      );
+      await this.savePlannerData();
+    }
+  }
+
+  async sendBarkReminder(barkKey, task, range, minutesBefore) {
+    const title = `任务提醒 · ${minutesBefore} 分钟后开始`;
+    const body = `${task.title}\n时间：${displayDate(range.date)} ${rangeLabel(range)}${task.note ? `\n备注：${task.note}` : ""}`;
+    const url = `https://api.day.app/${encodeURIComponent(barkKey)}/${encodeURIComponent(title)}/${encodeURIComponent(body)}`;
+    try {
+      await requestUrl({ url, method: "GET" });
+    } catch (error) {
+      console.error("Visual Task Planner Bark reminder failed", error);
+      new Notice("Bark 推送失败，请检查 Key 或网络");
+    }
+  }
+
+  async sendBarkTest() {
+    const barkKey = cleanBarkKey(this.data.settings.barkKey);
+    if (!barkKey) {
+      new Notice("请先填写 Bark Key");
+      return;
+    }
+    await this.sendBarkReminder(
+      barkKey,
+      { title: "Visual Task Planner 测试推送", note: "如果你收到这条通知，说明 Bark 已连接成功。" },
+      { date: todayKey(), start: "00:00", end: "00:05" },
+      5
+    );
+    new Notice("已发送 Bark 测试推送");
+  }
 }
 
 class PlannerView extends ItemView {
@@ -333,6 +475,7 @@ class PlannerView extends ItemView {
     this.selectedDate = todayKey();
     this.scheduleDrag = null;
     this.calendarResizeCleanup = null;
+    this.dateRailCleanup = null;
   }
 
   getViewType() {
@@ -354,6 +497,7 @@ class PlannerView extends ItemView {
   async onClose() {
     this.clearFloatingDrag();
     this.clearCalendarResize();
+    this.clearDateRailMotion();
   }
 
   clearFloatingDrag() {
@@ -368,9 +512,15 @@ class PlannerView extends ItemView {
     this.calendarResizeCleanup = null;
   }
 
+  clearDateRailMotion() {
+    this.dateRailCleanup?.();
+    this.dateRailCleanup = null;
+  }
+
   render() {
     this.clearFloatingDrag();
     this.clearCalendarResize();
+    this.clearDateRailMotion();
     const root = this.containerEl.children[1];
     root.empty();
     root.addClass("vtp-root");
@@ -435,10 +585,12 @@ class PlannerView extends ItemView {
   }
 
   renderCalendarDateRail(parent) {
+    this.clearDateRailMotion();
     const rail = parent.createDiv({ cls: "vtp-cal-date-rail" });
     const strip = rail.createDiv({ cls: "vtp-cal-date-strip" });
     const base = parseDate(this.selectedDate);
     const dates = Array.from({ length: 31 }, (_, index) => addDays(base, index - 15));
+    let disposed = false;
     let dragging = false;
     let pointerMoved = false;
     let startX = 0;
@@ -447,6 +599,7 @@ class PlannerView extends ItemView {
     let lastTime = 0;
     let velocity = 0;
     let momentumFrame = null;
+    let scrollConfirmTimer = null;
 
     dates.forEach((date) => {
       const key = formatDateKey(date);
@@ -457,12 +610,15 @@ class PlannerView extends ItemView {
     });
 
     const centerSelected = () => {
+      if (disposed) return;
       const selected = strip.querySelector(".vtp-cal-date-item.is-selected");
       if (!selected) return;
-      strip.scrollLeft = selected.offsetLeft - strip.clientWidth / 2 + selected.clientWidth / 2;
+      const nextLeft = selected.offsetLeft - strip.clientWidth / 2 + selected.clientWidth / 2;
+      if (Math.abs(strip.scrollLeft - nextLeft) > 1) strip.scrollLeft = nextLeft;
     };
 
     const selectCentered = () => {
+      if (disposed) return;
       const rect = strip.getBoundingClientRect();
       const center = rect.left + rect.width / 2;
       let nearest = null;
@@ -492,15 +648,40 @@ class PlannerView extends ItemView {
       }
     };
 
+    const stopScrollConfirm = () => {
+      if (scrollConfirmTimer) {
+        window.clearTimeout(scrollConfirmTimer);
+        scrollConfirmTimer = null;
+      }
+    };
+
+    const queueScrollConfirm = () => {
+      if (disposed || dragging || momentumFrame) return;
+      stopScrollConfirm();
+      scrollConfirmTimer = window.setTimeout(() => {
+        scrollConfirmTimer = null;
+        if (!disposed && !dragging && !momentumFrame) selectCentered();
+      }, 140);
+    };
+
     const startMomentum = () => {
+      stopMomentum();
+      stopScrollConfirm();
       let currentVelocity = velocity;
       let lastFrame = performance.now();
+      const startedAt = lastFrame;
       const step = (now) => {
+        if (disposed || dragging) {
+          momentumFrame = null;
+          return;
+        }
         const elapsed = Math.min(32, now - lastFrame);
         lastFrame = now;
+        const before = strip.scrollLeft;
         strip.scrollLeft -= currentVelocity * elapsed;
-        currentVelocity *= Math.pow(0.92, elapsed / 16);
-        if (Math.abs(currentVelocity) < 0.02) {
+        const atBoundary = Math.abs(strip.scrollLeft - before) < 0.1;
+        currentVelocity *= Math.pow(0.72, elapsed / 16);
+        if (atBoundary || now - startedAt > 520 || Math.abs(currentVelocity) < 0.04) {
           momentumFrame = null;
           selectCentered();
           return;
@@ -512,6 +693,7 @@ class PlannerView extends ItemView {
 
     strip.addEventListener("pointerdown", (event) => {
       stopMomentum();
+      stopScrollConfirm();
       dragging = true;
       pointerMoved = false;
       startX = event.clientX;
@@ -542,14 +724,23 @@ class PlannerView extends ItemView {
       if (strip.hasPointerCapture(event.pointerId)) strip.releasePointerCapture(event.pointerId);
       if (pointerMoved && Math.abs(velocity) > 0.08) startMomentum();
       else if (pointerMoved) selectCentered();
+      else queueScrollConfirm();
     });
 
     strip.addEventListener("pointercancel", () => {
       dragging = false;
       strip.removeClass("is-dragging");
       stopMomentum();
+      stopScrollConfirm();
     });
+    strip.addEventListener("scroll", queueScrollConfirm, { passive: true });
     window.setTimeout(centerSelected, 0);
+    this.dateRailCleanup = () => {
+      disposed = true;
+      dragging = false;
+      stopMomentum();
+      stopScrollConfirm();
+    };
   }
 
   renderSidebar(parent) {
@@ -573,11 +764,17 @@ class PlannerView extends ItemView {
       priority.createEl("option", { value: id, text: `${item.icon} ${item.label}` });
     });
 
-    const add = quick.createEl("button", { text: "加入任务", cls: "vtp-primary vtp-wide" });
-    add.addEventListener("click", async () => {
+    const estimate = row.createEl("select", { cls: "vtp-estimate-select" });
+    [5, 10, 15, 20, 25, 30, 45, 60, 90, 120, 180, 240].forEach((minutes) => {
+      estimate.createEl("option", { value: String(minutes), text: `预估 ${durationMinutesText(minutes)}` });
+    });
+    estimate.value = String(DEFAULT_ESTIMATE_MINUTES);
+
+    const addQuickTask = async () => {
       const title = input.value.trim();
       if (!title) {
         new Notice("先写一个任务名称");
+        input.focus();
         return;
       }
       await this.plugin.upsertTask({
@@ -589,12 +786,23 @@ class PlannerView extends ItemView {
         start: "",
         end: "",
         schedules: [],
+        estimateMinutes: normalizeEstimateMinutes(estimate.value),
         note: "",
         done: false,
         createdAt: Date.now(),
       });
       input.value = "";
+      input.focus();
+    };
+
+    input.addEventListener("keydown", async (event) => {
+      if (event.key !== "Enter" || event.isComposing) return;
+      event.preventDefault();
+      await addQuickTask();
     });
+
+    const add = quick.createEl("button", { text: "加入任务", cls: "vtp-primary vtp-wide" });
+    add.addEventListener("click", addQuickTask);
 
     const summary = sidebar.createDiv({ cls: "vtp-panel" });
     summary.createEl("h2", { text: "任务汇总" });
@@ -704,10 +912,9 @@ class PlannerView extends ItemView {
     const meta = card.createDiv({ cls: "vtp-meta" });
     const priority = PRIORITIES[task.priority] || PRIORITIES.medium;
     meta.createEl("span", { text: `${priority.icon} ${priority.label}` });
-    const count = normalizeSchedules(task).filter((item) => item.start && item.end).length;
-    meta.createEl("span", { text: count ? `已排 ${count} 段` : "未排期" });
-    const firstPlan = firstPlannedSchedule(task);
-    meta.createEl("span", { text: firstPlan ? `${compactDate(firstPlan.date)} ${rangeLabel(firstPlan)}` : "任务池" });
+    meta.createEl("span", { text: `预估时间：${durationMinutesText(task.estimateMinutes)}` });
+    const plannedMinutes = scheduledMinutes(task);
+    meta.createEl("span", { text: `已排时间：${formatMinutesText(plannedMinutes)}` });
 
     if (task.note) {
       card.createDiv({ cls: "vtp-note", text: task.note });
@@ -771,11 +978,18 @@ class PlannerView extends ItemView {
   renderCalendarPage(parent, integrated = false) {
     const dayStart = 8 * 60;
     const dayEnd = 28 * 60;
-    const slot = this.plugin.data.settings.slotMinutes || 30;
+    const slot = this.plugin.data.settings.slotMinutes || 15;
     const minRange = slot;
     const total = dayEnd - dayStart;
-    const fallbackHeight = integrated ? 520 : 760;
+    const hourHeight = 48;
+    const totalHeight = ((dayEnd - dayStart) / 60) * hourHeight;
     const dates = weekDates(this.selectedDate, this.plugin.data.settings.weekStartsOn);
+    const now = new Date();
+    const today = todayKey();
+    const currentMinute = now.getHours() * 60 + now.getMinutes();
+    const markerMinute = currentMinute < dayStart ? currentMinute + 24 * 60 : currentMinute;
+    const showNowMarker = dates.some((date) => formatDateKey(date) === today) && markerMinute >= dayStart && markerMinute <= dayEnd;
+    const nowTop = `${((markerMinute - dayStart) / total) * 100}%`;
 
     const section = parent.createDiv({ cls: integrated ? "vtp-calendar-section is-integrated" : "vtp-calendar-section" });
     const header = section.createDiv({ cls: "vtp-cal-header" });
@@ -787,6 +1001,9 @@ class PlannerView extends ItemView {
     const titleGroup = left.createDiv();
     titleGroup.createEl("div", { cls: "vtp-kicker", text: "Weekly Planning" });
     titleGroup.createEl("h1", { text: "计划日历" });
+
+    const mobileToday = header.createDiv({ cls: "vtp-cal-mobile-today" });
+    this.renderCalendarToday(mobileToday);
 
     const actions = header.createDiv({ cls: "vtp-actions" });
     const todayBtn = actions.createEl("button", { text: "Today", cls: "vtp-ghost vtp-cal-today-button" });
@@ -811,7 +1028,7 @@ class PlannerView extends ItemView {
 
     const calendar = layout.createDiv({ cls: "vtp-cal-main" });
     const grid = calendar.createDiv({ cls: "vtp-cal-grid" });
-    grid.style.setProperty("--vtp-cal-height", `${fallbackHeight}px`);
+    grid.style.setProperty("--vtp-cal-height", `${totalHeight}px`);
 
     const corner = grid.createDiv({ cls: "vtp-cal-corner" });
     corner.createEl("span", { text: "GMT+8" });
@@ -824,11 +1041,16 @@ class PlannerView extends ItemView {
 
     const axis = grid.createDiv({ cls: "vtp-cal-axis" });
     for (let minute = dayStart; minute <= dayEnd; minute += 60) {
+      const overlapsNowLabel = showNowMarker && Math.abs(minute - markerMinute) < 28;
       const label = axis.createEl("span", {
         text: clockTextFromMinutes(minute),
-        cls: minute === dayEnd ? "is-end" : "",
+        cls: [minute === dayEnd ? "is-end" : "", overlapsNowLabel ? "is-now-overlap" : ""].filter(Boolean).join(" "),
       });
       label.style.top = `${((minute - dayStart) / total) * 100}%`;
+    }
+    if (showNowMarker) {
+      const nowLabel = axis.createEl("span", { text: clockTextFromMinutes(markerMinute), cls: "vtp-now-label" });
+      nowLabel.style.top = nowTop;
     }
 
     dates.forEach((date) => {
@@ -839,11 +1061,15 @@ class PlannerView extends ItemView {
         const line = col.createDiv({ cls: "vtp-cal-line" });
         line.style.top = `${((minute - dayStart) / total) * 100}%`;
       }
+      if (showNowMarker) {
+        const nowLine = col.createDiv({ cls: key === today ? "vtp-now-line is-today" : "vtp-now-line" });
+        nowLine.style.top = nowTop;
+        if (key === today) nowLine.createDiv({ cls: "vtp-now-dot" });
+      }
       this.attachCalendarSelection(col, key, dayStart, dayEnd, slot, minRange, total);
       this.attachCalendarDrop(col, key, dayStart, dayEnd, slot, total);
       this.renderCalendarBlocks(col, key, dayStart, dayEnd, total);
     });
-    this.bindAdaptiveCalendarHeight(grid, integrated);
   }
 
   bindAdaptiveCalendarHeight(grid, integrated) {
@@ -977,7 +1203,8 @@ class PlannerView extends ItemView {
       let range = raw ? task.schedules[data.scheduleIndex] : null;
       const start = this.minuteFromCalendarEvent(event, column, dayStart, dayEnd, slot);
       if (!range) {
-        range = { date: dateKey, start: timeFromMinutes(start), end: timeFromMinutes(Math.min(start + 60, dayEnd)) };
+        const estimate = normalizeEstimateMinutes(task.estimateMinutes);
+        range = { date: dateKey, start: timeFromMinutes(start), end: timeFromMinutes(Math.min(start + estimate, dayEnd)) };
         task.schedules.push(range);
       }
       const oldStart = minutesOf(range.start) ?? start;
@@ -1019,8 +1246,8 @@ class PlannerView extends ItemView {
     const float = this.scheduleDrag.float;
     if (!float) return;
     float.toggleClass("is-cancel", outsideTimeline);
-    float.style.left = `${event.clientX}px`;
-    float.style.top = `${event.clientY}px`;
+    float.style.left = `${event.clientX - (this.scheduleDrag.anchorX || 0)}px`;
+    float.style.top = `${event.clientY - (this.scheduleDrag.anchorY || 0)}px`;
   }
 
   createScheduleFloat(block, event) {
@@ -1037,11 +1264,12 @@ class PlannerView extends ItemView {
     hint.className = "vtp-schedule-float-hint";
     hint.textContent = "松开即取消此排期";
     float.appendChild(hint);
-    const anchorY = rect.height / 2;
-    float.style.left = `${event.clientX}px`;
-    float.style.top = `${event.clientY}px`;
+    const anchorX = clamp(event.clientX - rect.left, 0, rect.width);
+    const anchorY = clamp(event.clientY - rect.top, 0, rect.height);
+    float.style.left = `${event.clientX - anchorX}px`;
+    float.style.top = `${event.clientY - anchorY}px`;
     document.body.appendChild(float);
-    return { float, anchorY };
+    return { float, anchorX, anchorY };
   }
 
   async moveScheduleToPointer(taskId, scheduleIndex, event, dayStart, dayEnd, slot, offsetY = 0) {
@@ -1109,12 +1337,13 @@ class PlannerView extends ItemView {
       return true;
     }
     if (drag.moved) {
-      await this.moveScheduleToPointer(drag.taskId, drag.scheduleIndex, event, dayStart, dayEnd, this.plugin.data.settings.slotMinutes || 30, drag.anchorY);
+      await this.moveScheduleToPointer(drag.taskId, drag.scheduleIndex, event, dayStart, dayEnd, this.plugin.data.settings.slotMinutes || 15, drag.anchorY);
     }
     return drag.moved;
   }
 
   renderCalendarBlocks(column, dateKey, dayStart, dayEnd, total) {
+    const events = [];
     this.plugin.data.tasks.forEach((task) => {
       task.schedules = normalizeSchedules(task);
       task.schedules.forEach((range, index) => {
@@ -1122,17 +1351,62 @@ class PlannerView extends ItemView {
         const start = minutesOf(range.start);
         const end = minutesOf(range.end);
         if (start === null || end === null || end <= start) return;
+        events.push({ task, range, index, start, end });
+      });
+    });
+
+    const groups = [];
+    events
+      .sort((a, b) => a.start - b.start || a.end - b.end)
+      .forEach((eventItem) => {
+        const group = groups.find((item) => eventItem.start < item.end && eventItem.end > item.start);
+        if (group) {
+          group.items.push(eventItem);
+          group.start = Math.min(group.start, eventItem.start);
+          group.end = Math.max(group.end, eventItem.end);
+        } else {
+          groups.push({ start: eventItem.start, end: eventItem.end, items: [eventItem] });
+        }
+      });
+
+    const positioned = [];
+    groups.forEach((group) => {
+      const columnEnds = [];
+      group.items
+        .sort((a, b) => a.start - b.start || a.end - b.end)
+        .forEach((eventItem) => {
+          let lane = columnEnds.findIndex((end) => eventItem.start >= end);
+          if (lane < 0) {
+            lane = columnEnds.length;
+            columnEnds.push(eventItem.end);
+          } else {
+            columnEnds[lane] = eventItem.end;
+          }
+          eventItem.lane = lane;
+        });
+      const laneCount = Math.max(1, columnEnds.length);
+      group.items.forEach((eventItem) => positioned.push(Object.assign(eventItem, { laneCount })));
+    });
+
+    positioned.forEach(({ task, range, index, start, end, lane, laneCount }) => {
         const block = column.createDiv({ cls: `vtp-cal-event priority-${task.priority || "medium"}` });
         block.draggable = false;
         block.style.top = `${((start - dayStart) / total) * 100}%`;
         block.style.height = `${((end - start) / total) * 100}%`;
+        if (laneCount > 1) {
+          const width = 100 / laneCount;
+          block.style.left = `calc(${lane * width}% + 3px)`;
+          block.style.right = `calc(${100 - (lane + 1) * width}% + 3px)`;
+        }
+        if (end - start < 60) block.addClass("is-compact");
         block.createEl("b", { text: task.title });
+        block.createEl("span", { text: rangeLabel(range) });
         const resizeHandle = block.createDiv({ cls: "vtp-cal-resize-handle" });
         let suppressClick = false;
         let resizing = false;
         const previewResize = (event) => {
-          const nextEnd = this.minuteFromCalendarEvent(event, column, dayStart, dayEnd, this.plugin.data.settings.slotMinutes || 30);
-          const height = ((clamp(nextEnd, start + (this.plugin.data.settings.slotMinutes || 30), dayEnd) - start) / total) * 100;
+          const nextEnd = this.minuteFromCalendarEvent(event, column, dayStart, dayEnd, this.plugin.data.settings.slotMinutes || 15);
+          const height = ((clamp(nextEnd, start + (this.plugin.data.settings.slotMinutes || 15), dayEnd) - start) / total) * 100;
           block.style.height = `${height}%`;
         };
         resizeHandle.addEventListener("pointerdown", (event) => {
@@ -1154,7 +1428,7 @@ class PlannerView extends ItemView {
             window.removeEventListener("pointerup", onWindowPointerUp, true);
             if (resizeHandle.hasPointerCapture(upEvent.pointerId)) resizeHandle.releasePointerCapture(upEvent.pointerId);
             block.removeClass("is-resizing");
-            await this.resizeScheduleEndToPointer(task.id, index, upEvent, column, dayStart, dayEnd, this.plugin.data.settings.slotMinutes || 30);
+            await this.resizeScheduleEndToPointer(task.id, index, upEvent, column, dayStart, dayEnd, this.plugin.data.settings.slotMinutes || 15);
           };
           window.addEventListener("pointermove", onWindowPointerMove, true);
           window.addEventListener("pointerup", onWindowPointerUp, true);
@@ -1165,15 +1439,15 @@ class PlannerView extends ItemView {
             event.preventDefault();
             return;
           }
-          new TaskModal(this.app, this.plugin, task, () => this.render()).open();
+          this.openInlineTaskEditor(task, range, block);
         });
         block.addEventListener("pointerdown", (event) => {
           if (event.button !== 0) return;
           if (event.target?.closest?.(".vtp-cal-resize-handle")) return;
           event.preventDefault();
           event.stopPropagation();
-          const { float, anchorY } = this.createScheduleFloat(block, event);
-          this.scheduleDrag = { taskId: task.id, scheduleIndex: index, dropped: false, outside: false, block, float, anchorY, moved: false };
+          const { float, anchorX, anchorY } = this.createScheduleFloat(block, event);
+          this.scheduleDrag = { taskId: task.id, scheduleIndex: index, dropped: false, outside: false, block, float, anchorX, anchorY, moved: false };
           block.addClass("is-dragging");
           block.setPointerCapture(event.pointerId);
           const onWindowPointerMove = (moveEvent) => {
@@ -1212,7 +1486,130 @@ class PlannerView extends ItemView {
           this.scheduleDrag.float?.remove();
           this.scheduleDrag = null;
         });
-      });
+    });
+  }
+
+  openInlineTaskEditor(task, range, anchorEl) {
+    this.containerEl.querySelectorAll(".vtp-inline-editor").forEach((node) => node.remove());
+
+    const draft = Object.assign(
+      {
+        id: uid(),
+        title: "",
+        status: "todo",
+        priority: "medium",
+        date: range?.date || todayKey(),
+        start: range?.start || "",
+        end: range?.end || "",
+        estimateMinutes: DEFAULT_ESTIMATE_MINUTES,
+        note: "",
+        done: false,
+        createdAt: Date.now(),
+      },
+      task || {}
+    );
+    draft.schedules = normalizeSchedules(draft);
+
+    if (!draft.schedules.length) {
+      draft.schedules.push({ date: range?.date || todayKey(), start: range?.start || "", end: range?.end || "" });
+    }
+    draft.date = range?.date || draft.schedules[0]?.date || todayKey();
+
+    const editor = this.containerEl.createDiv({ cls: "vtp-inline-editor" });
+    const viewRect = this.containerEl.getBoundingClientRect();
+    const blockRect = anchorEl.getBoundingClientRect();
+    const editorWidth = Math.min(480, Math.max(360, viewRect.width - 32));
+    const editorHeight = Math.min(720, Math.max(480, window.innerHeight - 96));
+    const rangeDate = parseDate(range?.date || draft.date || todayKey());
+    const dayIndex = rangeDate.getDay() === 0 ? 7 : rangeDate.getDay();
+    const preferRight = dayIndex <= 2;
+    const rawLeft = preferRight ? blockRect.right + 18 : blockRect.left - editorWidth - 18;
+    const minLeft = viewRect.left + 16;
+    const maxLeft = Math.max(minLeft, viewRect.right - editorWidth - 16);
+    const maxTop = Math.max(viewRect.top + 56, window.innerHeight - editorHeight - 16);
+    editor.style.width = `${editorWidth}px`;
+    editor.style.left = `${clamp(rawLeft, minLeft, maxLeft)}px`;
+    editor.style.top = `${clamp(blockRect.top - 18, viewRect.top + 56, maxTop)}px`;
+
+    const head = editor.createDiv({ cls: "vtp-inline-editor-head" });
+    head.createEl("h3", { text: "编辑任务" });
+    const close = head.createEl("button", { text: "×", cls: "vtp-inline-close" });
+    close.addEventListener("click", () => editor.remove());
+
+    const makeField = (labelText, inputEl) => {
+      const row = editor.createDiv({ cls: "vtp-inline-field" });
+      row.createEl("label", { text: labelText });
+      row.appendChild(inputEl);
+      return inputEl;
+    };
+
+    const titleInput = makeField("任务名称", document.createElement("input"));
+    titleInput.type = "text";
+    titleInput.value = draft.title || "";
+    renderEstimateSlider(editor, draft);
+
+    const dateHost = editor.createDiv({ cls: "vtp-inline-picker-host" });
+    const timeHost = editor.createDiv({ cls: "vtp-inline-picker-host" });
+    const pickerHost = {
+      plugin: this.plugin,
+      renderTimeRangePicker(contentEl, pickerDraft, replaceExisting = false) {
+        return TaskModal.prototype.renderTimeRangePicker.call(pickerHost, contentEl, pickerDraft, replaceExisting);
+      },
+    };
+    TaskModal.prototype.renderDateMultiPicker.call(pickerHost, dateHost, draft, timeHost);
+    TaskModal.prototype.renderTimeRangePicker.call(pickerHost, timeHost, draft);
+
+    const statusSelect = makeField("状态", document.createElement("select"));
+    STATUSES.forEach((item) => {
+      const option = statusSelect.createEl("option", { text: item.label, value: item.id });
+      option.selected = item.id === draft.status;
+    });
+
+    const prioritySelect = makeField("优先级", document.createElement("select"));
+    Object.entries(PRIORITIES).forEach(([id, item]) => {
+      const option = prioritySelect.createEl("option", { text: item.label, value: id });
+      option.selected = id === draft.priority;
+    });
+
+    const noteInput = makeField("备注", document.createElement("textarea"));
+    noteInput.value = draft.note || "";
+
+    const actions = editor.createDiv({ cls: "vtp-inline-actions" });
+    const del = actions.createEl("button", { text: "删除任务", cls: "vtp-inline-danger" });
+    const cancel = actions.createEl("button", { text: "取消" });
+    const save = actions.createEl("button", { text: "保存", cls: "vtp-inline-primary" });
+
+    cancel.addEventListener("click", () => editor.remove());
+    del.addEventListener("click", async () => {
+      await this.plugin.deleteTask(draft.id);
+      editor.remove();
+      this.render();
+    });
+    save.addEventListener("click", async () => {
+      const title = titleInput.value.trim();
+      if (!title) {
+        new Notice("任务名称不能为空");
+        return;
+      }
+      draft.title = title;
+      draft.estimateMinutes = normalizeEstimateMinutes(draft.estimateMinutes);
+      draft.status = statusSelect.value;
+      draft.priority = prioritySelect.value;
+      draft.note = noteInput.value;
+      draft.done = draft.status === "done";
+      draft.schedules = normalizeSchedules(draft);
+      const hasBadRange = draft.schedules.some((item) => item.start && item.end && minutesOf(item.end) <= minutesOf(item.start));
+      if (hasBadRange) {
+        new Notice("结束时间需要晚于开始时间");
+        return;
+      }
+      const first = draft.schedules[0] || { date: "", start: "", end: "" };
+      draft.date = first.date || "";
+      draft.start = first.start || "";
+      draft.end = first.end || "";
+      await this.plugin.upsertTask(draft);
+      editor.remove();
+      this.render();
     });
   }
 }
@@ -1246,6 +1643,7 @@ class TaskModal extends Modal {
         date: todayKey(),
         start: "",
         end: "",
+        estimateMinutes: DEFAULT_ESTIMATE_MINUTES,
         note: "",
         done: false,
         createdAt: Date.now(),
@@ -1259,10 +1657,7 @@ class TaskModal extends Modal {
       .setName("任务名称")
       .addText((text) => text.setValue(draft.title).onChange((value) => (draft.title = value)));
 
-    const dateHost = contentEl.createDiv({ cls: "vtp-date-host" });
-    const timeHost = contentEl.createDiv({ cls: "vtp-time-host" });
-    this.renderDateMultiPicker(dateHost, draft, timeHost);
-    this.renderTimeRangePicker(timeHost, draft);
+    renderEstimateSlider(contentEl, draft);
 
     new Setting(contentEl)
       .setName("状态")
@@ -1297,6 +1692,7 @@ class TaskModal extends Modal {
         return;
       }
       draft.title = draft.title.trim();
+      draft.estimateMinutes = normalizeEstimateMinutes(draft.estimateMinutes);
       draft.done = draft.status === "done";
       draft.schedules = normalizeSchedules(draft);
       const first = draft.schedules[0] || { date: "", start: "", end: "" };
@@ -1391,7 +1787,7 @@ class TaskModal extends Modal {
     }
     const dayStart = minutesOf(this.plugin.data.settings.dayStart) || 8 * 60;
     const dayEnd = minutesOf(this.plugin.data.settings.dayEnd) || 22 * 60;
-    const slot = this.plugin.data.settings.slotMinutes || 30;
+    const slot = this.plugin.data.settings.slotMinutes || 15;
     const minRange = slot;
     draft.schedules = normalizeSchedules(draft);
     if (!draft.schedules.length) {
@@ -1576,6 +1972,40 @@ class PlannerSettingTab extends PluginSettingTab {
           await this.plugin.savePlannerData();
           this.plugin.refreshViews();
         })
+      );
+
+    new Setting(containerEl)
+      .setName("启用 Bark iPhone 推送")
+      .setDesc("开启后，任务开始前 15 分钟和 5 分钟会推送到你的 iPhone。")
+      .addToggle((toggle) =>
+        toggle.setValue(!!this.plugin.data.settings.barkEnabled).onChange(async (value) => {
+          this.plugin.data.settings.barkEnabled = value;
+          await this.plugin.savePlannerData();
+        })
+      );
+
+    new Setting(containerEl)
+      .setName("Bark Key")
+      .setDesc("填写 Bark App 里的 Key，也可以粘贴 https://api.day.app/你的key。")
+      .addText((text) =>
+        text
+          .setPlaceholder("你的 Bark Key")
+          .setValue(this.plugin.data.settings.barkKey || "")
+          .onChange(async (value) => {
+            this.plugin.data.settings.barkKey = cleanBarkKey(value);
+            await this.plugin.savePlannerData();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("测试 Bark 推送")
+      .setDesc("保存 Key 后点击测试，确认 iPhone 可以收到通知。")
+      .addButton((button) =>
+        button
+          .setButtonText("发送测试")
+          .onClick(async () => {
+            await this.plugin.sendBarkTest();
+          })
       );
   }
 }
